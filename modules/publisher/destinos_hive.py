@@ -14,9 +14,8 @@ from datetime import datetime, timezone
 from modules.publisher import hive
 from modules.publisher.base import Contenido, Resultado, destino
 
-# Cuentas cuyo último post es el contenedor vigente, y tag base de cada microblog.
 CONTENEDORES = {"hive_wave": ("ecency.waves", "waves"), "hive_snap": ("peak.snaps", "snaps")}
-APP = "taso-gcg"
+APP = "TASALO"  
 MAX_TAGS = 10
 
 
