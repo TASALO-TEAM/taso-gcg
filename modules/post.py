@@ -53,14 +53,16 @@ def pantalla_destinos(ops: list[dict], sel: set, aviso: str = "") -> tuple[str, 
 
 def pantalla_texto(cambiar_destinos: bool = True) -> tuple[str, InlineKeyboardMarkup]:
     texto = ("✍️ Escribe el texto del post (un solo mensaje).\n"
-             "Se publica tal cual en cada destino; en Hive y Nostr puedes usar Markdown.")
+             "Se publica tal cual en cada destino; en Hive y Nostr puedes usar Markdown.\n"
+             "Para un blog de Hive, empieza con «# Título» en la primera línea.")
     fila = [B("✖️ Cerrar", callback_data=cb(NS, "x"))]
     if cambiar_destinos:
         fila.insert(0, B("🎯 Destinos", callback_data=cb(NS, "ed")))
     return texto, InlineKeyboardMarkup([fila])
 
 
-def pantalla_previa(ops: list[dict], sel: set, texto: str, hecho: dict, aviso: str = "") -> tuple[str, InlineKeyboardMarkup]:
+def pantalla_previa(ops: list[dict], sel: set, texto: str, hecho: dict, aviso: str = "",
+                    confirmar_blog: bool = False) -> tuple[str, InlineKeyboardMarkup]:
     corto = texto if len(texto) <= 900 else texto[:900] + "…"
     lineas = ["👁 <b>Vista previa</b>", f"<pre>{_e(corto)}</pre>", f"<b>Destinos</b> · {len(texto)} caracteres"]
     hay_problema = False
@@ -77,6 +79,10 @@ def pantalla_previa(ops: list[dict], sel: set, texto: str, hecho: dict, aviso: s
         lineas += ["", "Corrige el texto o quita el destino que no admite este largo. No recorto nada por mi cuenta."]
     if aviso:
         lineas += ["", aviso]
+    if confirmar_blog:
+        lineas += ["", "⚠️ Un blog de Hive no se puede retirar una vez publicado. ¿Publicar?"]
+        return "\n".join(lineas), InlineKeyboardMarkup([[B("✅ Sí, publicar", callback_data=cb(NS, "pb", "c")),
+                                                         B("↩️ Volver", callback_data=cb(NS, "v"))]])
     filas = []
     if pendientes and not hay_problema:
         publicar = f"🔁 Reintentar ({len(pendientes)})" if hecho else f"📤 Publicar ({len(pendientes)})"
@@ -145,6 +151,8 @@ async def _despachar(accion: str, a: tuple, user_data: dict) -> tuple[str, Inlin
     if accion == "et":
         st["paso"] = "texto"
         return pantalla_texto()
+    if accion == "v":
+        return pantalla_previa(ops, sel, st["texto"] or "", st["hecho"])
     if accion in ("p", "pb"):
         if not sel or not st["texto"]:
             raise ValueError("Falta elegir destinos o escribir el texto.")
@@ -152,6 +160,8 @@ async def _despachar(accion: str, a: tuple, user_data: dict) -> tuple[str, Inlin
             raise ValueError("Ya se está publicando; espera el resultado.")
         if any(manual.problema(st["texto"], ops[i]) for i in sel if i not in st["hecho"]):
             return pantalla_previa(ops, sel, st["texto"], st["hecho"])
+        if accion == "pb" and "c" not in a and any(ops[i]["tipo"] == "hive_blog" for i in sel if i not in st["hecho"]):
+            return pantalla_previa(ops, sel, st["texto"], st["hecho"], confirmar_blog=True)
         simular = accion == "p"
         st["ocupado"] = True
         try:

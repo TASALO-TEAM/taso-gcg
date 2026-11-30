@@ -47,8 +47,9 @@ async def test_opciones_solo_cuentas_activas_con_clave(bd):
     await store.editar_cuenta(off, activa=False)
     await _cuenta(bd, "nostr", "npub1abcdefghijkl")
     ops = await manual.opciones()
-    assert [o["label"] for o in ops] == ["Telegram @tasalospl", "Wave @tasalo", "Snap @tasalo", "Nostr npub1abcde…ghijkl"]
-    assert ops[0]["tope"] == 4096 and ops[1]["tope"] == 280 and ops[3]["tope"] is None
+    assert [o["label"] for o in ops] == ["Telegram @tasalospl", "Wave @tasalo", "Snap @tasalo", "Blog @tasalo",
+                                         "Nostr npub1abcde…ghijkl"]
+    assert ops[0]["tope"] == 4096 and ops[1]["tope"] == 280 and ops[3]["tope"] is None and ops[4]["tope"] is None
     assert ops[1]["cuenta_id"] == hv and ops[0]["params"] == {"chat": "@tasalospl"}
 
 
@@ -290,3 +291,73 @@ async def test_sin_borrador_no_hace_nada(monkeypatch):
     upd, chat = _update()
     await post._on_texto(upd, SimpleNamespace(user_data={}))
     assert chat.enviados == []
+
+
+# ---------- blog de Hive ----------
+BLOG = {"tipo": "hive_blog", "cuenta_id": 3, "params": {}, "tope": None, "label": "Blog @tasalo"}
+
+
+def test_blog_titulo_sale_del_primer_encabezado_y_del_cuerpo():
+    assert manual.titulo_y_cuerpo("# Hola - mundo\n\nCuerpo") == ("Hola — mundo", "Cuerpo")
+    assert manual.titulo_y_cuerpo("sin encabezado") == (None, "sin encabezado")
+
+
+@pytest.mark.parametrize("texto,motivo", [
+    ("sin título", "necesita título"),
+    ("# Solo título", "no tiene cuerpo"),
+    ("# " + "t" * 256 + "\n\ncuerpo", "título muy largo"),
+])
+def test_blog_problemas(texto, motivo):
+    assert motivo in manual.problema(texto, BLOG)
+
+
+def test_blog_valido_y_sin_comunidad_ni_tags():
+    assert manual.problema("# Título\n\nCuerpo", BLOG) is None
+    falta = {**BLOG, "falta": "la cuenta no tiene comunidad ni tags"}
+    assert "comunidad" in manual.problema("# Título\n\nCuerpo", falta)
+
+
+async def test_opciones_blog_sin_comunidad_ni_tags_avisa(bd):
+    await _cuenta(bd, "hive", "tasalo")
+    await _cuenta(bd, "hive", "otra", comunidad="hive-196538")
+    blogs = [o for o in await manual.opciones() if o["tipo"] == "hive_blog"]
+    assert "falta" in blogs[0] and "falta" not in blogs[1]
+
+
+async def test_publicar_blog_pasa_titulo_y_cuerpo_separados(bd, monkeypatch):
+    cid = await _cuenta(bd, "hive", "tasalo", comunidad="hive-196538")
+    visto = {}
+
+    async def blog(contenido, d, cuenta, sec, simular):
+        visto.update(titulo=contenido.titulo, cuerpo=contenido.cuerpo_md)
+        return Resultado(True, simulado=True)
+
+    monkeypatch.setitem(DESTINOS, "hive_blog", blog)
+    r = await manual.publicar({"tipo": "hive_blog", "cuenta_id": cid, "params": {}}, "# Mi post\n\nHola", simular=True)
+    assert r.ok and visto == {"titulo": "Mi post", "cuerpo": "Hola"}
+
+
+async def test_blog_pide_confirmacion_antes_de_publicar(bd, monkeypatch):
+    async def lote(*a, **k):
+        raise AssertionError("no debe publicar sin confirmar")
+
+    monkeypatch.setattr(post.manual, "publicar_lote", lote)
+    ud = _ud(ops=[BLOG], sel={0}, texto="# Título\n\nCuerpo")
+    texto, tec = await post._despachar("pb", (), ud)
+    assert "no se puede retirar" in texto and set(_datas(tec)) == {"post:pb:c", "post:v"}
+    texto, tec = await post._despachar("v", (), ud)                  # volver a la previa normal
+    assert "no se puede retirar" not in texto and "post:pb" in _datas(tec)
+
+
+async def test_blog_confirmado_publica_y_la_prueba_no_pide_confirmar(bd, monkeypatch):
+    llamadas = []
+
+    async def lote(ops, sel, texto, simular, hecho):
+        llamadas.append(simular)
+        return {}
+
+    monkeypatch.setattr(post.manual, "publicar_lote", lote)
+    ud = _ud(ops=[BLOG], sel={0}, texto="# Título\n\nCuerpo")
+    await post._despachar("p", (), ud)                               # probar: sin confirmación
+    await post._despachar("pb", ("c",), ud)                          # publicar confirmado
+    assert llamadas == [True, False]

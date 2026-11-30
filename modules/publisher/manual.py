@@ -15,11 +15,21 @@ import time
 from modules.publisher import destinos, destinos_hive, destinos_nostr, store  # noqa: F401  (registran los destinos)
 from modules.publisher.base import DESTINOS, Contenido, Resultado
 from modules.publisher.cuentas import _quien
+from modules.publisher.fuentes import _H1, _separar_titulo
 from modules.publisher.scheduler import _limpiar
 
 LIMITE_TELEGRAM = 4096
 PAUSA_HIVE = 4.0                                    # segundos entre comentarios de una misma cuenta
-_NOMBRE = {"hive_wave": "Wave", "hive_snap": "Snap", "nostr": "Nostr"}
+TITULO_MAX = 255                                    # largo máximo del título de un post de Hive
+_NOMBRE = {"hive_wave": "Wave", "hive_snap": "Snap", "hive_blog": "Blog", "nostr": "Nostr"}
+
+
+def titulo_y_cuerpo(texto: str) -> tuple[str | None, str]:
+    """Blog de Hive: el primer `# encabezado` es el título y sale del cuerpo. Sin encabezado → (None, texto)."""
+    if not _H1.search(texto or ""):
+        return None, texto
+    titulo, cuerpo = _separar_titulo(texto)
+    return titulo, cuerpo or ""
 
 
 async def opciones() -> list[dict]:
@@ -29,18 +39,36 @@ async def opciones() -> list[dict]:
     for c in await store.listar_cuentas():
         if not c["activa"] or not c["tiene_secreto"]:
             continue
-        tipos = ("hive_wave", "hive_snap") if c["red"] == "hive" else ("nostr",)
+        tipos = ("hive_wave", "hive_snap", "hive_blog") if c["red"] == "hive" else ("nostr",)
         tope = c["params"].get("max_chars")
         for tipo in tipos:
-            ops.append({"tipo": tipo, "cuenta_id": c["id"], "params": {}, "label": f"{_NOMBRE[tipo]} {_quien(c)}",
-                        "tope": tope if isinstance(tope, int) and tope > 1 else None})
+            op = {"tipo": tipo, "cuenta_id": c["id"], "params": {}, "label": f"{_NOMBRE[tipo]} {_quien(c)}",
+                  "tope": tope if isinstance(tope, int) and tope > 1 and tipo != "hive_blog" else None}
+            if tipo == "hive_blog" and not (c["params"].get("comunidad") or c["params"].get("tags")):
+                op["falta"] = "la cuenta no tiene comunidad ni tags (configúralo en /pub → Cuentas)"
+            ops.append(op)
     return ops
+
+
+def _problema_blog(texto: str, op: dict) -> str | None:
+    if op.get("falta"):
+        return op["falta"]
+    titulo, cuerpo = titulo_y_cuerpo(texto)
+    if not titulo:
+        return "el blog necesita título: empieza el texto con «# Título»"
+    if len(titulo) > TITULO_MAX:
+        return f"título muy largo: {len(titulo)} de {TITULO_MAX} caracteres"
+    if not cuerpo.strip():
+        return "el blog no tiene cuerpo bajo el título"
+    return None
 
 
 def problema(texto: str, op: dict) -> str | None:
     """Motivo por el que este texto no se puede publicar en este destino (None si está bien)."""
     if not (texto or "").strip():
         return "texto vacío"
+    if op.get("tipo") == "hive_blog":
+        return _problema_blog(texto, op)
     tope = op.get("tope")
     if tope and len(texto) > tope:
         return f"no cabe: {len(texto)} de {tope} caracteres"
@@ -58,7 +86,8 @@ async def publicar(op: dict, texto: str, simular: bool) -> Resultado:
                 raise RuntimeError("la cuenta está inactiva o fue borrada")
             if not simular:
                 secreto = await store.obtener_secreto(op["cuenta_id"])
-        contenido = Contenido(titulo="", cuerpo_md=texto, texto_corto=texto)
+        titulo, cuerpo = titulo_y_cuerpo(texto) if op["tipo"] == "hive_blog" else ("", texto)
+        contenido = Contenido(titulo=titulo or "", cuerpo_md=cuerpo, texto_corto=texto)
         return await fn(contenido, {"tipo": op["tipo"], "params": op["params"]}, cuenta, secreto, simular)
     except Exception as e:
         return Resultado(False, error=_limpiar(f"{type(e).__name__}: {e}", secreto)[:300])
