@@ -251,3 +251,13 @@ async def log_de(job_id: int, fecha: str) -> list[dict]:
         "WHERE l.job_id = ? AND l.fecha = ? ORDER BY d.id",
         (job_id, fecha),
     )
+
+
+async def canales_telegram() -> list:
+    """Chats de Telegram ya usados como destino (sin repetir), para ofrecerlos en /post."""
+    vistos: list = []
+    for f in await db.fetchall("SELECT params_json FROM pub_destinos WHERE tipo = 'telegram' ORDER BY id"):
+        chat = _params(f["params_json"]).get("chat")
+        if chat and chat not in vistos:
+            vistos.append(chat)
+    return vistos

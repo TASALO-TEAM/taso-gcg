@@ -1,0 +1,208 @@
+"""Módulo post - /post: publicar un texto a mano en Telegram, Hive (Wave y Snap) y Nostr.
+
+Solo SUDO y solo por privado. Flujo: eliges destinos → escribes el texto → vista previa con el largo
+real por destino → 🧪 Probar (no envía) o 📤 Publicar. El borrador vive en `context.user_data` (caduca
+solo y no toca la base). Reutiliza los destinos, cuentas y claves de /pub (modules/publisher/manual.py).
+"""
+
+import html
+import time
+
+from telegram import InlineKeyboardButton as B
+from telegram import InlineKeyboardMarkup, Update
+from telegram.constants import ParseMode
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
+
+from core.config import SUDO_USERS
+from core.registry import Cmd
+from core.ui import cb, guard_callback, mostrar, parse
+from modules.publisher import manual
+from utils.decorators import sudo_only
+
+__mod_name__ = "Publicar a mano"
+
+COMMANDS = (
+    Cmd("post", "Publicar un texto a mano en Telegram, Hive y Nostr", level="sudo", ambito="privado", topic="pub", menu=True),
+)
+
+NS = "post"
+CLAVE = "post"
+CADUCA_S = 1800
+ICONO = {"ok": "✅", "simulado": "🧪", "error": "❌"}
+
+
+def _e(x) -> str:
+    return html.escape(str(x))
+
+
+# ---------- pantallas puras ----------
+def pantalla_destinos(ops: list[dict], sel: set, aviso: str = "") -> tuple[str, InlineKeyboardMarkup]:
+    lineas = ["✍️ <b>Nuevo post</b>", ""]
+    filas = []
+    if ops:
+        lineas.append("Elige dónde publicar:")
+        for i, op in enumerate(ops):
+            filas.append([B(("☑️ " if i in sel else "⬜ ") + op["label"], callback_data=cb(NS, "t", i))])
+    else:
+        lineas.append("No hay destinos disponibles. Añade una cuenta con su clave en /pub → Cuentas.")
+    if aviso:
+        lineas += ["", aviso]
+    filas.append([B("➡️ Siguiente", callback_data=cb(NS, "ok")), B("✖️ Cerrar", callback_data=cb(NS, "x"))])
+    return "\n".join(lineas), InlineKeyboardMarkup(filas)
+
+
+def pantalla_texto(cambiar_destinos: bool = True) -> tuple[str, InlineKeyboardMarkup]:
+    texto = ("✍️ Escribe el texto del post (un solo mensaje).\n"
+             "Se publica tal cual en cada destino; en Hive y Nostr puedes usar Markdown.")
+    fila = [B("✖️ Cerrar", callback_data=cb(NS, "x"))]
+    if cambiar_destinos:
+        fila.insert(0, B("🎯 Destinos", callback_data=cb(NS, "ed")))
+    return texto, InlineKeyboardMarkup([fila])
+
+
+def pantalla_previa(ops: list[dict], sel: set, texto: str, hecho: dict, aviso: str = "") -> tuple[str, InlineKeyboardMarkup]:
+    corto = texto if len(texto) <= 900 else texto[:900] + "…"
+    lineas = ["👁 <b>Vista previa</b>", f"<pre>{_e(corto)}</pre>", f"<b>Destinos</b> · {len(texto)} caracteres"]
+    hay_problema = False
+    for i in sorted(sel):
+        op = ops[i]
+        if i in hecho:
+            lineas.append(f"✅ {_e(op['label'])} · {_e(hecho[i])}")
+            continue
+        p = manual.problema(texto, op)
+        hay_problema = hay_problema or p is not None
+        lineas.append(f"⚠️ {_e(op['label'])} · {_e(p)}" if p else f"▫️ {_e(op['label'])}")
+    pendientes = [i for i in sel if i not in hecho]
+    if hay_problema:
+        lineas += ["", "Corrige el texto o quita el destino que no admite este largo. No recorto nada por mi cuenta."]
+    if aviso:
+        lineas += ["", aviso]
+    filas = []
+    if pendientes and not hay_problema:
+        publicar = f"🔁 Reintentar ({len(pendientes)})" if hecho else f"📤 Publicar ({len(pendientes)})"
+        filas.append([B("🧪 Probar", callback_data=cb(NS, "p")), B(publicar, callback_data=cb(NS, "pb"))])
+    if not hecho:                       # tras un envío el texto y los destinos quedan fijos
+        filas.append([B("✏️ Texto", callback_data=cb(NS, "et")), B("🎯 Destinos", callback_data=cb(NS, "ed"))])
+    filas.append([B("✖️ Cerrar", callback_data=cb(NS, "x"))])
+    return "\n".join(lineas), InlineKeyboardMarkup(filas)
+
+
+def resumen(ops: list[dict], resultados: dict, simular: bool) -> str:
+    partes = ["🧪 <b>Prueba</b> (no se envió nada)" if simular else "📤 <b>Resultado</b>"]
+    for i, r in sorted(resultados.items()):
+        estado = "error" if not r.ok else ("simulado" if (simular or r.simulado) else "ok")
+        linea = f"{ICONO[estado]} {_e(ops[i]['label'])}"
+        if r.url:
+            linea += f" · {_e(r.url)}"
+        if r.error:
+            linea += f" · {_e(r.error[:120])}"
+        partes.append(linea)
+    return "\n".join(partes)
+
+
+# ---------- estado del borrador ----------
+def _estado(user_data: dict) -> dict | None:
+    st = user_data.get(CLAVE)
+    if st is not None and time.monotonic() - st["t"] > CADUCA_S:
+        user_data.pop(CLAVE, None)
+        return None
+    if st is not None:
+        st["t"] = time.monotonic()
+    return st
+
+
+def _privado(update: Update) -> bool:
+    return update.effective_chat.type == "private"
+
+
+async def _despachar(accion: str, a: tuple, user_data: dict) -> tuple[str, InlineKeyboardMarkup | None]:
+    st = _estado(user_data)
+    if st is None:
+        raise ValueError("El borrador caducó. Escribe /post para empezar de nuevo.")
+    ops, sel = st["ops"], st["sel"]
+    if accion == "x":
+        user_data.pop(CLAVE, None)
+        return "✖️ Cerrado. Escribe /post para uno nuevo.", None
+    if accion in ("t", "ed", "et") and st["hecho"]:
+        raise ValueError("Ya hay envíos hechos: escribe /post para un post nuevo.")
+    if accion == "t":
+        i = int(a[0])
+        if not 0 <= i < len(ops):
+            raise ValueError("Botón antiguo")
+        sel.symmetric_difference_update({i})
+        return pantalla_destinos(ops, sel)
+    if accion == "ed":
+        st["paso"] = "destinos"
+        return pantalla_destinos(ops, sel)
+    if accion == "ok":
+        if not sel:
+            return pantalla_destinos(ops, sel, "Elige al menos un destino.")
+        if st["texto"]:
+            st["paso"] = "previa"
+            return pantalla_previa(ops, sel, st["texto"], st["hecho"])
+        st["paso"] = "texto"
+        return pantalla_texto()
+    if accion == "et":
+        st["paso"] = "texto"
+        return pantalla_texto()
+    if accion in ("p", "pb"):
+        if not sel or not st["texto"]:
+            raise ValueError("Falta elegir destinos o escribir el texto.")
+        if st["ocupado"]:
+            raise ValueError("Ya se está publicando; espera el resultado.")
+        if any(manual.problema(st["texto"], ops[i]) for i in sel if i not in st["hecho"]):
+            return pantalla_previa(ops, sel, st["texto"], st["hecho"])
+        simular = accion == "p"
+        st["ocupado"] = True
+        try:
+            resultados = await manual.publicar_lote(ops, sel, st["texto"], simular, st["hecho"])
+        finally:
+            st["ocupado"] = False
+        return pantalla_previa(ops, sel, st["texto"], st["hecho"], resumen(ops, resultados, simular))
+    raise ValueError("Botón antiguo")
+
+
+# ---------- handlers ----------
+@sudo_only
+async def post_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _privado(update):
+        await update.effective_message.reply_text("🔒 Abre /post por privado conmigo.")
+        return
+    ops = await manual.opciones()
+    context.user_data[CLAVE] = {"t": time.monotonic(), "ops": ops, "sel": set(), "texto": None,
+                                "paso": "destinos", "hecho": {}, "ocupado": False}
+    texto, teclado = pantalla_destinos(ops, set())
+    await update.effective_message.reply_text(texto, parse_mode=ParseMode.HTML, reply_markup=teclado)
+
+
+@guard_callback("sudo")  # ya responde la query: aquí no se llama a query.answer()
+async def _on_post(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    parsed = parse(update.callback_query.data or "")
+    args = parsed[1] if parsed else ()
+    try:
+        texto, teclado = await _despachar(args[0] if args else "", args[1:], context.user_data)
+    except (ValueError, IndexError) as e:
+        texto, teclado = f"⚠️ {_e(e)}", None
+    await mostrar(update, texto, teclado)
+
+
+async def _on_texto(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Respuesta de texto cuando el borrador espera el cuerpo del post. Si no, no hace nada."""
+    msg = update.effective_message
+    user = update.effective_user
+    if not (msg and msg.text and user and user.id in SUDO_USERS and _privado(update)):
+        return
+    st = _estado(context.user_data)
+    if st is None or st["paso"] != "texto":
+        return
+    st["texto"] = msg.text.strip()
+    st["paso"] = "previa"
+    texto, teclado = pantalla_previa(st["ops"], st["sel"], st["texto"], st["hecho"])
+    await msg.chat.send_message(texto, parse_mode=ParseMode.HTML, reply_markup=teclado)
+
+
+def register(application: Application, sudo_users):
+    application.add_handler(CommandHandler("post", post_cmd))
+    application.add_handler(CallbackQueryHandler(_on_post, pattern=f"^{NS}:"))
+    # group=8: aparte de /pub (group=7); sin borrador esperando texto devuelve enseguida.
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, _on_texto), group=8)
