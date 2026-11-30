@@ -43,6 +43,8 @@ ACCIONES_CUENTA = {"cs", "c", "cn", "cx", "ce", "ca", "cd", "cdc", "cl", "cj"}
 PASO_MIN = 15
 ICONO_ESTADO = {"ok": "✅", "simulado": "🧪", "error": "❌", "reservado": "⏳"}
 FUENTE_NOMBRE = {"year": "Estado del año", "tspl": "Resumen TSPL"}
+# Qué red de cuentas usa cada tipo de destino (telegram no usa cuenta).
+RED_DE_TIPO = {**{t: "hive" for t, _ in cuentas.TIPOS.values()}, "nostr": "nostr"}
 # Trabajos que el panel sabe crear con un toque: fuente -> (nombre, etiqueta del botón). Salen a las 8:30 Cuba
 # hacia @tasalospl; el estado del año va primero si coinciden (ver store.listar_jobs).
 PLANTILLAS = {
@@ -117,7 +119,8 @@ def pantalla_job(job: dict, destinos: list[dict], historial: list[dict], prueba:
     for d in destinos:
         icono = "✅" if d["activo"] else "⏸"
         lineas.append(f"{icono} {_e(_destino_txt(d))}")
-        filas.append([B(f"{icono} {_destino_txt(d)}", callback_data=cb(NS, "da", d["id"]))])
+        filas.append([B(f"{icono} {_destino_txt(d)}", callback_data=cb(NS, "da", d["id"])),
+                      B("✏️", callback_data=cb(NS, "dv", d["id"]))])
     if historial:
         lineas += ["", "<b>Últimas ejecuciones</b>"]
         for h in historial[:3]:
@@ -146,6 +149,34 @@ def pantalla_confirmar(job: dict, destinos: list[dict]) -> tuple[str, InlineKeyb
              "aunque el modo prueba esté activado.")
     return texto, InlineKeyboardMarkup([[B("✅ Sí, publicar", callback_data=cb(NS, "nc", job["id"])),
                                          B("↩️ Cancelar", callback_data=cb(NS, "j", job["id"]))]])
+
+
+def pantalla_destino(d: dict, actual: dict | None, posibles: list[dict], aviso: str = "") -> tuple[str, InlineKeyboardMarkup]:
+    """Un destino: pausarlo, cambiarle la cuenta (solo las de su red) o quitarlo."""
+    did = d["id"]
+    lineas = [f"🎯 <b>{_e(_destino_txt(d))}</b>", f"Estado: {'✅ activo' if d['activo'] else '⏸ en pausa'}"]
+    filas = [[B("⏸ Pausar" if d["activo"] else "▶️ Activar", callback_data=cb(NS, "da", did))]]
+    if d["tipo"] in RED_DE_TIPO:
+        lineas.append("👤 Cuenta: " + (cuentas._quien(actual) if actual else "⚠️ ninguna: así no publica"))
+        if posibles:
+            lineas.append("Toca una cuenta para usarla en este destino:")
+        else:
+            lineas.append("No hay cuentas activas de esa red. Añádelas en 👤 Cuentas.")
+        for c in posibles:
+            marca = "✓ " if actual and c["id"] == actual["id"] else ""
+            filas.append([B(f"{marca}{cuentas._quien(c)}", callback_data=cb(NS, "ds", did, c["id"]))])
+    if aviso:
+        lineas += ["", aviso]
+    filas.append([B("🗑 Quitar destino", callback_data=cb(NS, "dd", did))])
+    filas.append(fila_nav(atras=cb(NS, "j", d["job_id"]), inicio=None))
+    return "\n".join(lineas), InlineKeyboardMarkup(filas)
+
+
+def pantalla_quitar(d: dict) -> tuple[str, InlineKeyboardMarkup]:
+    texto = (f"🗑 ¿Quitar el destino <b>{_e(_destino_txt(d))}</b> del trabajo?\n"
+             "Lo ya publicado no se toca; solo deja de publicarse ahí.")
+    return texto, InlineKeyboardMarkup([[B("✅ Sí, quitar", callback_data=cb(NS, "ddc", d["id"])),
+                                         B("↩️ Cancelar", callback_data=cb(NS, "dv", d["id"]))]])
 
 
 def resumen(filas: list[dict]) -> str:
@@ -182,6 +213,17 @@ async def _job(job_id: int, aviso: str = ""):
             d["cuenta_nombre"] = c["nombre"] if c else None
     return pantalla_job(job, destinos, await store.historial(job_id, 3),
                         await store.modo_prueba(PUB_DRY_RUN), aviso)
+
+
+async def _destino(destino_id: int, aviso: str = ""):
+    d = await store.get_destino(destino_id)
+    if d is None:
+        return await _home()
+    red = RED_DE_TIPO.get(d["tipo"])
+    posibles = [c for c in await store.listar_cuentas(red) if c["activa"]] if red else []
+    actual = await store.get_cuenta(d["cuenta_id"]) if d["cuenta_id"] else None
+    d["cuenta_nombre"] = actual["nombre"] if actual else None
+    return pantalla_destino(d, actual, posibles, aviso)
 
 
 async def _lista_cuentas(aviso: str = ""):
@@ -287,6 +329,24 @@ async def _despachar(accion: str, a: tuple, context) -> tuple[str, InlineKeyboar
             return await _home()
         await store.editar_destino(d["id"], activo=0 if d["activo"] else 1)
         return await _job(d["job_id"])
+    if accion == "dv":
+        return await _destino(int(a[0]))
+    if accion == "ds":
+        d = await store.get_destino(int(a[0]))
+        c = await store.get_cuenta(int(a[1]))
+        if d is None or c is None or not c["activa"] or RED_DE_TIPO.get(d["tipo"]) != c["red"]:
+            raise ValueError("Botón antiguo")
+        await store.editar_destino(d["id"], cuenta_id=c["id"])
+        return await _destino(d["id"], f"✅ Ahora publica con {_e(cuentas._quien(c))}.")
+    if accion == "dd":
+        d = await store.get_destino(int(a[0]))
+        return pantalla_quitar(d) if d else await _home()
+    if accion == "ddc":
+        d = await store.get_destino(int(a[0]))
+        if d is None:
+            return await _home()
+        await store.borrar_destino(d["id"])
+        return await _job(d["job_id"], "🗑 Destino quitado.")
     if accion == "pm":
         await store.set_modo_prueba(not await store.modo_prueba(PUB_DRY_RUN))
         return await _home()

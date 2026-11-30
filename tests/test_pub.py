@@ -210,3 +210,92 @@ async def test_crear_tspl_a_las_8_30_hacia_el_canal(ctx):
 async def test_fuente_desconocida_en_new_se_ignora(ctx):
     await pub._despachar("new", ("noexiste",), ctx)
     assert await store.listar_jobs() == []
+
+
+# ---------- cuenta por destino: cambiar, quitar ----------
+def test_job_ofrece_editar_cada_destino():
+    _, tec = pub.pantalla_job(JOB, [DEST], [], prueba=False)
+    assert "pub:dv:9" in _datas(tec) and "pub:da:9" in _datas(tec)
+
+
+def test_pantalla_destino_marca_la_actual_y_ofrece_las_demas():
+    d = {"id": 5, "job_id": 3, "tipo": "hive_snap", "activo": 1, "cuenta_id": 1, "params": {}}
+    personal = {"id": 1, "red": "hive", "nombre": "ersusoficial", "activa": 1}
+    tasalo = {"id": 2, "red": "hive", "nombre": "tasalo", "activa": 1}
+    texto, tec = pub.pantalla_destino(d, personal, [personal, tasalo])
+    botones = {b.callback_data: b.text for b in _botones(tec)}
+    assert botones["pub:ds:5:1"].startswith("✓") and not botones["pub:ds:5:2"].startswith("✓")
+    assert "@ersusoficial" in texto
+    assert {"pub:da:5", "pub:dd:5", "pub:j:3"} <= set(botones)
+    assert all(len(k.encode()) <= 64 for k in botones)
+
+
+def test_pantalla_destino_sin_cuenta_avisa_y_telegram_no_ofrece_cuentas():
+    sin = {"id": 5, "job_id": 3, "tipo": "hive_wave", "activo": 1, "cuenta_id": None, "params": {}}
+    texto, _ = pub.pantalla_destino(sin, None, [])
+    assert "no publica" in texto and "Añádelas en" in texto
+    texto, tec = pub.pantalla_destino({**DEST, "cuenta_id": None}, None, [])
+    assert not any(d.startswith("pub:ds") for d in _datas(tec)) and "Cuenta" not in texto
+
+
+async def _hive(nombre, **kw):
+    return await store.guardar_cuenta("hive", nombre, None, **kw)
+
+
+async def test_cambiar_la_cuenta_de_un_destino(ctx):
+    job, *_ = await _crear(ctx)
+    a, b = await _hive("tasalo"), await _hive("ersusoficial")
+    did = await store.agregar_destino(job["id"], "hive_snap", cuenta_id=a)
+    texto, _ = await pub._despachar("ds", (str(did), str(b)), ctx)
+    assert (await store.get_destino(did))["cuenta_id"] == b
+    assert "@ersusoficial" in texto
+
+
+async def test_no_se_asigna_cuenta_de_otra_red_ni_inactiva(ctx):
+    job, *_ = await _crear(ctx)
+    hv = await _hive("tasalo")
+    nostr = await store.guardar_cuenta("nostr", "npub1xyz", None)
+    did = await store.agregar_destino(job["id"], "hive_snap", cuenta_id=hv)
+    with pytest.raises(ValueError):
+        await pub._despachar("ds", (str(did), str(nostr)), ctx)
+    otra = await _hive("otra")
+    await store.editar_cuenta(otra, activa=False)
+    with pytest.raises(ValueError):
+        await pub._despachar("ds", (str(did), str(otra)), ctx)
+    with pytest.raises(ValueError):                       # telegram no usa cuenta
+        tg = (await store.listar_destinos(job["id"]))[0]
+        await pub._despachar("ds", (str(tg["id"]), str(hv)), ctx)
+    assert (await store.get_destino(did))["cuenta_id"] == hv
+
+
+async def test_quitar_destino_pide_confirmacion(ctx):
+    job, *_ = await _crear(ctx)
+    d = (await store.listar_destinos(job["id"]))[0]
+    texto, tec = await pub._despachar("dd", (str(d["id"]),), ctx)
+    assert f"pub:ddc:{d['id']}" in _datas(tec) and await store.get_destino(d["id"])
+    await pub._despachar("ddc", (str(d["id"]),), ctx)
+    assert await store.get_destino(d["id"]) is None
+
+
+async def test_destino_inexistente_cae_al_inicio(ctx):
+    for accion in ("dv", "dd", "ddc"):
+        texto, _ = await pub._despachar(accion, ("999",), ctx)
+        assert "Publicación automática" in texto
+
+
+async def test_el_planificador_usa_la_cuenta_nueva(ctx, monkeypatch):
+    """Cambiar la cuenta del destino cambia con qué cuenta y clave se publica."""
+    job, *_ = await _crear(ctx)
+    a, b = await _hive("tasalo"), await _hive("ersusoficial")
+    did = await store.agregar_destino(job["id"], "hive_snap", cuenta_id=a)
+    vistas = []
+
+    async def falso(contenido, d, cuenta, secreto, simular):
+        from modules.publisher.base import Resultado
+        vistas.append(cuenta["nombre"])
+        return Resultado(True, url="https://x/y")
+
+    monkeypatch.setitem(DESTINOS, "hive_snap", falso)
+    await pub._despachar("ds", (str(did), str(b)), ctx)
+    await sch.ejecutar_job(job, "2026-11-30", bot=None, simular=True)
+    assert vistas == ["ersusoficial"]
