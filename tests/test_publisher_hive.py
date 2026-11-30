@@ -376,3 +376,45 @@ def test_tags_sin_duplicados_y_con_tope():
 def test_los_destinos_hive_quedan_registrados():
     from modules.publisher.base import DESTINOS
     assert {"hive_wave", "hive_snap", "hive_blog"} <= set(DESTINOS)
+
+
+# ---------- subida de imágenes ----------
+def _cliente_falso(monkeypatch, handler):
+    real = httpx.AsyncClient
+    monkeypatch.setattr(hive.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+
+
+async def test_subir_imagen_firma_el_reto_con_la_clave_y_devuelve_la_url(monkeypatch):
+    visto = {}
+
+    def handler(req):
+        visto["ruta"] = req.url.path
+        visto["cuerpo"] = req.content
+        return httpx.Response(200, json={"url": "https://images.hive.blog/DQm1/imagen.jpg"})
+
+    _cliente_falso(monkeypatch, handler)
+    datos = b"\xff\xd8JPEGDATA"
+    assert await hive.subir_imagen("ersus93", _wif(), datos) == "https://images.hive.blog/DQm1/imagen.jpg"
+    cuenta, firma = visto["ruta"].strip("/").split("/")
+    assert cuenta == "ersus93" and datos in visto["cuerpo"]
+    digest = hashlib.sha256(b"ImageSigningChallenge" + datos).digest()
+    assert _recuperar(firma, digest) == hive.pub_de_clave(CLAVE)
+
+
+@pytest.mark.parametrize("respuesta", [httpx.Response(500, text="x"), httpx.Response(200, json={"url": "http://otro.com/a.jpg"}),
+                                       httpx.Response(200, json={}), httpx.Response(200, text="no json")])
+async def test_subir_imagen_rechazada_no_filtra_la_clave(monkeypatch, respuesta):
+    _cliente_falso(monkeypatch, lambda req: respuesta)
+    with pytest.raises(hive.HiveError) as e:
+        await hive.subir_imagen("ersus93", _wif(), b"x")
+    assert _wif() not in str(e.value)
+
+
+async def test_subir_imagen_error_de_red_no_filtra_la_clave(monkeypatch):
+    def cae(req):
+        raise httpx.ConnectError(f"fallo con {_wif()}")
+
+    _cliente_falso(monkeypatch, cae)
+    with pytest.raises(hive.HiveError) as e:
+        await hive.subir_imagen("ersus93", _wif(), b"x")
+    assert _wif() not in str(e.value) and "ConnectError" in str(e.value)

@@ -6,11 +6,27 @@ reenvía en texto plano, como hace taso-bot, para que una frase rara nunca cuele
 El bot debe ser administrador del canal con permiso de publicar.
 """
 
+from telegram import InputMediaPhoto
 from telegram.error import BadRequest
 
 from modules.publisher.base import CTX, Contenido, Resultado, destino
 
 LIMITE_TELEGRAM = 4096
+LIMITE_PIE = 1024                                    # largo máximo del pie de una foto en Telegram
+
+
+async def _enviar_fotos(bot, chat, texto: str, fotos: list):
+    """Foto(s) por file_id con el texto de pie si cabe; si no, el texto va en un mensaje aparte (sin recortar).
+    Devuelve el primer mensaje enviado."""
+    pie = texto if texto and len(texto) <= LIMITE_PIE else None
+    if len(fotos) == 1:
+        primero = await bot.send_photo(chat, fotos[0], caption=pie)
+    else:
+        primero = (await bot.send_media_group(
+            chat, [InputMediaPhoto(f, caption=pie if i == 0 else None) for i, f in enumerate(fotos)]))[0]
+    if texto and pie is None:
+        await bot.send_message(chat, texto)
+    return primero
 
 
 def _chat(params: dict) -> str | int:
@@ -37,6 +53,10 @@ async def destino_telegram(contenido: Contenido, d: dict, cuenta, secreto, simul
     bot = CTX.get("bot")
     if bot is None:
         raise RuntimeError("el bot de Telegram no está disponible")
+    fotos = contenido.extra.get("fotos")
+    if fotos:                                        # /post con imágenes: texto plano, sin parse_mode
+        msg = await _enviar_fotos(bot, chat, texto, fotos)
+        return Resultado(True, url=f"https://t.me/{chat[1:]}/{msg.message_id}" if isinstance(chat, str) else None)
     modo = contenido.extra.get("parse_mode")
     try:
         msg = await bot.send_message(chat, texto, **({"parse_mode": modo} if modo else {}))

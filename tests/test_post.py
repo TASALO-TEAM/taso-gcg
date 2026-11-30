@@ -189,12 +189,12 @@ def test_previa_tras_publicar_fija_texto_y_destinos_y_ofrece_reintentar():
 
 def _ud(**kw):
     st = {"t": __import__("time").monotonic(), "ops": OPS, "sel": set(), "texto": None,
-          "paso": "destinos", "hecho": {}, "ocupado": False, **kw}
+          "paso": "destinos", "hecho": {}, "ocupado": False, "fotos": [], "urls": [], **kw}
     return {post.CLAVE: st}
 
 
 async def test_flujo_elegir_pedir_texto_y_probar(bd, monkeypatch):
-    async def lote(ops, indices, texto, simular, hecho):
+    async def lote(ops, indices, texto, simular, hecho, **kw):
         return {i: Resultado(True, simulado=True) for i in indices}
 
     monkeypatch.setattr(post.manual, "publicar_lote", lote)
@@ -352,7 +352,7 @@ async def test_blog_pide_confirmacion_antes_de_publicar(bd, monkeypatch):
 async def test_blog_confirmado_publica_y_la_prueba_no_pide_confirmar(bd, monkeypatch):
     llamadas = []
 
-    async def lote(ops, sel, texto, simular, hecho):
+    async def lote(ops, sel, texto, simular, hecho, **kw):
         llamadas.append(simular)
         return {}
 
@@ -361,3 +361,237 @@ async def test_blog_confirmado_publica_y_la_prueba_no_pide_confirmar(bd, monkeyp
     await post._despachar("p", (), ud)                               # probar: sin confirmación
     await post._despachar("pb", ("c",), ud)                          # publicar confirmado
     assert llamadas == [True, False]
+
+
+# ---------- imágenes ----------
+def test_problema_solo_imagenes_vale_y_el_enlace_ocupa_sitio_salvo_en_telegram():
+    assert manual.problema("", {"tipo": "nostr", "tope": None}) == "texto vacío"
+    assert manual.problema("", {"tipo": "nostr", "tope": None}, fotos=1) is None
+    wave = {"tipo": "hive_wave", "tope": 200}
+    assert manual.problema("x" * 60, wave, fotos=1) is None                  # 60 + 100 reservados
+    assert "260 de 200" in manual.problema("x" * 60, wave, fotos=2)
+    assert manual.problema("x" * 10, {"tipo": "telegram", "tope": 10}, fotos=3) is None   # va por file_id, sin enlace
+
+
+def test_imagenes_en_markdown_para_hive_y_enlace_suelto_para_nostr():
+    assert manual._con_imagenes("hive_wave", "hola", ["u1", "u2"]) == "hola\n\n![](u1)\n\n![](u2)"
+    assert manual._con_imagenes("nostr", "hola", ["u1", "u2"]) == "hola\n\nu1\nu2"
+    assert manual._con_imagenes("nostr", "", ["u1"]) == "u1"
+
+
+async def test_publicar_pasa_a_cada_destino_sus_imagenes(bd, monkeypatch):
+    vistos = {}
+
+    def espia(nombre):
+        async def f(contenido, d, cuenta, sec, simular):
+            vistos[nombre] = contenido
+            return Resultado(True, simulado=True)
+        return f
+
+    for tipo in ("telegram", "hive_wave", "nostr"):
+        monkeypatch.setitem(DESTINOS, tipo, espia(tipo))
+    hv, ns = await _cuenta(bd, "hive", "tasalo"), await _cuenta(bd, "nostr", "npub1abcdefghijkl")
+    for tipo, cid in (("telegram", None), ("hive_wave", hv), ("nostr", ns)):
+        await manual.publicar({"tipo": tipo, "cuenta_id": cid, "params": {}}, "hola", True, ("F1",), ("https://i/1",))
+    assert vistos["telegram"].extra == {"fotos": ["F1"]} and vistos["telegram"].texto_corto == "hola"
+    assert vistos["hive_wave"].texto_corto == "hola\n\n![](https://i/1)"
+    assert vistos["nostr"].texto_corto == "hola\n\nhttps://i/1"
+
+
+async def test_publicar_no_corta_enlaces_si_con_las_imagenes_no_cabe(bd):
+    cid = await _cuenta(bd, "hive", "tasalo")
+    op = {"tipo": "hive_wave", "cuenta_id": cid, "params": {}, "tope": 20}
+    r = await manual.publicar(op, "hola", True, ("F",), ("https://images.hive.blog/DQm/abc.jpg",))
+    assert not r.ok and "no cabe con las imágenes" in r.error
+
+
+async def test_lote_sube_las_imagenes_una_vez_y_el_reintento_no_las_repite(bd, monkeypatch):
+    subidas = []
+
+    async def subir(cuenta, wif, datos):
+        subidas.append((cuenta, datos))
+        return f"https://images.hive.blog/DQm/{len(subidas)}.jpg"
+
+    async def bajar(fid):
+        return fid.encode()
+
+    estado = {"falla": True}
+    textos = []
+
+    async def nostr(contenido, d, cuenta, sec, simular):
+        textos.append(contenido.texto_corto)
+        return Resultado(False, error="sin relays") if estado["falla"] else Resultado(True, url="n")
+
+    async def secreto(_):
+        return "WIF"
+
+    hv, ns = await _cuenta(bd, "hive", "tasalo"), await _cuenta(bd, "nostr", "npub1abcdefghijkl")
+    monkeypatch.setattr(manual.hive, "subir_imagen", subir)
+    monkeypatch.setattr(manual, "_descargar", bajar)
+    monkeypatch.setattr(store, "obtener_secreto", secreto)
+    monkeypatch.setitem(DESTINOS, "nostr", nostr)
+    ops = [{"tipo": "nostr", "cuenta_id": ns, "params": {}},
+           {"tipo": "hive_wave", "cuenta_id": hv, "params": {}}]
+    urls, hecho = [], {}
+    await manual.publicar_lote(ops, {0}, "hola", False, hecho, fotos=("A", "B"), urls=urls)   # solo Nostr: aloja con la cuenta Hive
+    assert [s[0] for s in subidas] == ["tasalo", "tasalo"] and len(urls) == 2
+    estado["falla"] = False
+    await manual.publicar_lote(ops, {0}, "hola", False, hecho, fotos=("A", "B"), urls=urls)
+    assert len(subidas) == 2 and hecho == {0: "n"}                                              # no se volvió a subir
+    assert textos[-1].count("https://images.hive.blog/") == 2
+
+
+async def test_lote_si_falla_la_subida_telegram_sigue_y_el_resto_falla_con_motivo(bd, monkeypatch):
+    async def mal(*a, **k):
+        raise RuntimeError("boom")
+
+    async def tg(contenido, d, cuenta, sec, simular):
+        return Resultado(True, url="t")
+
+    hv = await _cuenta(bd, "hive", "tasalo")
+    monkeypatch.setattr(manual, "subir_imagenes", mal)
+    monkeypatch.setitem(DESTINOS, "telegram", tg)
+    ops = [{"tipo": "telegram", "cuenta_id": None, "params": {"chat": "@c"}},
+           {"tipo": "hive_wave", "cuenta_id": hv, "params": {}}]
+    r = await manual.publicar_lote(ops, {0, 1}, "hola", False, {}, fotos=("A",), urls=[])
+    assert r[0].ok and not r[1].ok and "subir las imágenes" in r[1].error
+
+
+async def test_lote_simulado_no_sube_nada(bd, monkeypatch):
+    async def prohibido(*a, **k):
+        raise AssertionError("una prueba no sube imágenes")
+
+    monkeypatch.setattr(manual, "subir_imagenes", prohibido)
+    hv = await _cuenta(bd, "hive", "tasalo")
+    r = await manual.publicar_lote([{"tipo": "hive_wave", "cuenta_id": hv, "params": {}}], {0}, "hola", True, {},
+                                   fotos=("A",), urls=[])
+    assert r[0].ok and r[0].simulado
+
+
+async def test_subir_sin_cuenta_hive_avisa(bd):
+    with pytest.raises(RuntimeError, match="cuenta de Hive"):
+        await manual.subir_imagenes([{"tipo": "nostr", "cuenta_id": 1, "params": {}}], {0}, ["A"], [])
+
+
+# ---------- entrada de fotos y flujo ----------
+def _update_foto(file_id="F1", caption=None, user=1, tipo="private"):
+    chat = FakeChat()
+    msg = SimpleNamespace(photo=[SimpleNamespace(file_id="chica"), SimpleNamespace(file_id=file_id)],
+                          caption=caption, chat=chat)
+    return SimpleNamespace(effective_message=msg, effective_user=SimpleNamespace(id=user),
+                           effective_chat=SimpleNamespace(type=tipo)), chat
+
+
+async def test_foto_con_pie_fija_texto_guarda_la_mas_grande_y_muestra_una_previa(monkeypatch):
+    monkeypatch.setattr(post, "SUDO_USERS", [1])
+    monkeypatch.setattr(post, "PAUSA_ALBUM", 0)
+    ud = _ud(sel={1}, paso="texto")
+    for fid, pie in (("F1", "mi pie"), ("F2", None)):                 # un álbum: llegan dos fotos seguidas
+        upd, chat = _update_foto(fid, pie)
+        await post._on_foto(upd, SimpleNamespace(user_data=ud))
+    await ud[post.CLAVE]["tarea"]
+    st = ud[post.CLAVE]
+    assert st["fotos"] == ["F1", "F2"] and st["texto"] == "mi pie" and st["paso"] == "previa"
+    assert chat.enviados and "2 imagenes" in chat.enviados[-1]
+
+
+async def test_solo_fotos_sin_texto_tiene_previa_y_se_puede_publicar(monkeypatch):
+    monkeypatch.setattr(post, "SUDO_USERS", [1])
+    monkeypatch.setattr(post, "PAUSA_ALBUM", 0)
+    ud = _ud(sel={1}, paso="texto")
+    upd, chat = _update_foto()
+    await post._on_foto(upd, SimpleNamespace(user_data=ud))
+    await ud[post.CLAVE]["tarea"]
+    assert "solo imágenes" in chat.enviados[0]
+    assert "post:pb" in _datas(post.pantalla_previa(OPS, {1}, "", {}, fotos=1)[1])
+
+
+async def test_foto_ajena_fuera_de_turno_o_ya_publicado_se_ignora(monkeypatch):
+    monkeypatch.setattr(post, "SUDO_USERS", [1])
+    for user, tipo, paso, hecho in ((2, "private", "texto", {}), (1, "group", "texto", {}),
+                                    (1, "private", "destinos", {}), (1, "private", "previa", {0: "u"})):
+        ud = _ud(sel={1}, paso=paso, hecho=hecho)
+        upd, chat = _update_foto(user=user, tipo=tipo)
+        await post._on_foto(upd, SimpleNamespace(user_data=ud))
+        assert ud[post.CLAVE]["fotos"] == [] and chat.enviados == []
+
+
+async def test_maximo_de_fotos(monkeypatch):
+    monkeypatch.setattr(post, "SUDO_USERS", [1])
+    ud = _ud(sel={1}, paso="previa", fotos=[f"F{i}" for i in range(manual.MAX_FOTOS)])
+    upd, chat = _update_foto("otra")
+    await post._on_foto(upd, SimpleNamespace(user_data=ud))
+    assert len(ud[post.CLAVE]["fotos"]) == manual.MAX_FOTOS and "Máximo" in chat.enviados[0]
+
+
+async def test_quitar_imagenes_borra_fotos_y_urls_y_no_vale_tras_publicar(bd):
+    ud = _ud(sel={1}, texto="hola", fotos=["A"], urls=["u"])
+    texto, tec = await post._despachar("qf", (), ud)
+    assert ud[post.CLAVE]["fotos"] == [] and ud[post.CLAVE]["urls"] == [] and "imagen" not in texto
+    with pytest.raises(ValueError, match="post nuevo"):
+        await post._despachar("qf", (), _ud(sel={1}, texto="hola", fotos=["A"], hecho={0: "u"}))
+
+
+def test_previa_ofrece_quitar_imagenes_solo_si_hay():
+    assert "post:qf" in _datas(post.pantalla_previa(OPS, {1}, "hola", {}, fotos=2)[1])
+    assert "post:qf" not in _datas(post.pantalla_previa(OPS, {1}, "hola", {})[1])
+
+
+async def test_publicar_pasa_fotos_y_urls_al_lote(bd, monkeypatch):
+    visto = {}
+
+    async def lote(ops, sel, texto, simular, hecho, **kw):
+        visto.update(kw, texto=texto)
+        return {}
+
+    monkeypatch.setattr(post.manual, "publicar_lote", lote)
+    ud = _ud(sel={1}, texto=None, fotos=["A", "B"])
+    await post._despachar("pb", (), ud)
+    assert visto["fotos"] == ("A", "B") and visto["urls"] is ud[post.CLAVE]["urls"] and visto["texto"] == ""
+
+
+# ---------- Telegram con fotos ----------
+class FakeBot:
+    def __init__(self):
+        self.llamadas = []
+
+    async def send_photo(self, chat, foto, caption=None):
+        self.llamadas.append(("foto", foto, caption))
+        return SimpleNamespace(message_id=7)
+
+    async def send_media_group(self, chat, media):
+        self.llamadas.append(("album", [m.caption for m in media]))
+        return [SimpleNamespace(message_id=8), SimpleNamespace(message_id=9)]
+
+    async def send_message(self, chat, texto):
+        self.llamadas.append(("texto", texto))
+        return SimpleNamespace(message_id=10)
+
+
+async def test_telegram_una_foto_con_pie_o_con_el_texto_aparte_si_pasa_de_1024():
+    from modules.publisher import destinos
+    bot = FakeBot()
+    msg = await destinos._enviar_fotos(bot, "@c", "corto", ["F"])
+    assert msg.message_id == 7 and bot.llamadas == [("foto", "F", "corto")]
+    bot.llamadas.clear()
+    largo = "x" * 1025
+    await destinos._enviar_fotos(bot, "@c", largo, ["F"])
+    assert bot.llamadas == [("foto", "F", None), ("texto", largo)]          # el texto no se recorta
+
+
+async def test_telegram_album_pone_el_pie_solo_en_la_primera_y_sin_texto_no_hay_pie():
+    from modules.publisher import destinos
+    bot = FakeBot()
+    await destinos._enviar_fotos(bot, "@c", "pie", ["A", "B"])
+    await destinos._enviar_fotos(bot, "@c", "", ["A", "B"])
+    assert bot.llamadas == [("album", ["pie", None]), ("album", [None, None])]
+
+
+async def test_destino_telegram_con_fotos_usa_file_id_y_da_el_enlace(monkeypatch):
+    from modules.publisher import destinos
+    from modules.publisher.base import Contenido
+    bot = FakeBot()
+    monkeypatch.setitem(CTX, "bot", bot)
+    r = await destinos.destino_telegram(Contenido("", "x", "hola", extra={"fotos": ["F"]}),
+                                        {"params": {"chat": "@tasalospl"}}, None, None, False)
+    assert r.ok and r.url == "https://t.me/tasalospl/7" and bot.llamadas == [("foto", "F", "hola")]

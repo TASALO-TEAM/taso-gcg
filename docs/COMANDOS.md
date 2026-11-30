@@ -175,7 +175,7 @@ Si ves un mensaje con 🤖, es una frase corta generada con IA (Groq) que explic
 ## Publicación automática (`pub.py`)
 | Comando | Descripción |
 |---|---|
-| 👑 `/post` | Publicar un texto a mano en Telegram, Hive y Nostr |
+| 👑 `/post` | Publicar texto y/o imágenes a mano en Telegram, Hive y Nostr |
 | 👑 `/pub` | Panel de publicación automática (horas, destinos, pruebas) |
 | 👑 `/pubdest <id_trabajo> <@canal\|id>` | Añadir un canal de Telegram como destino de un trabajo |
 

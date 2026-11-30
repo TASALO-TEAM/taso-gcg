@@ -76,6 +76,32 @@ def firmar(digest: bytes, clave: bytes) -> str | None:
     return c.hex() if _canonica(c) else None
 
 
+# ---------- imágenes ----------
+IMAGENES = "https://images.hive.blog"
+RETO_IMAGEN = b"ImageSigningChallenge"
+TIMEOUT_IMAGEN = 60
+
+
+async def subir_imagen(cuenta: str, wif: str, datos: bytes) -> str:
+    """Sube un JPEG a images.hive.blog firmando con la clave de posting. Devuelve la URL de la imagen.
+
+    La firma es sobre sha256("ImageSigningChallenge" + bytes) y va en la ruta. No se exige firma
+    canónica (el servidor solo recupera la clave pública). El mensaje de error nunca incluye la clave.
+    """
+    clave = wif_a_clave(wif)
+    rec = PrivateKey(clave).sign_recoverable(hashlib.sha256(RETO_IMAGEN + datos).digest(), hasher=None)
+    firma = (bytes([31 + rec[64]]) + rec[:64]).hex()
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT_IMAGEN) as cli:
+            r = await cli.post(f"{IMAGENES}/{cuenta}/{firma}", files={"file": ("imagen.jpg", datos, "image/jpeg")})
+        url = r.json().get("url") if r.status_code == 200 else None
+    except (httpx.HTTPError, ValueError) as e:
+        raise HiveError(f"no se pudo subir la imagen ({type(e).__name__})") from None
+    if not isinstance(url, str) or not url.startswith(IMAGENES + "/"):
+        raise HiveError(f"images.hive.blog rechazó la imagen (HTTP {r.status_code})")
+    return url
+
+
 # ---------- nodo ----------
 async def _rpc(metodo: str, params, nodos=NODOS):
     ultimo = "sin respuesta"
