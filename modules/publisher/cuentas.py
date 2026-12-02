@@ -24,7 +24,8 @@ ESPERA_S = 300                       # cuánto espera el bot la respuesta de tex
 CLAVE_ESTADO = "pub_espera"
 MAX_BENEF = 8                        # tope del protocolo de Hive
 MAX_TAGS = 8
-TIPOS = {"w": ("hive_wave", "Wave (Ecency)"), "s": ("hive_snap", "Snap (PeakD)"), "b": ("hive_blog", "Blog")}
+TIPOS = {"w": ("hive_wave", "Wave (Ecency)"), "s": ("hive_snap", "Snap (PeakD)"), "t": ("hive_thread", "Thread (InLeo)"),
+         "b": ("hive_blog", "Blog")}
 TIPOS_NOSTR = {"n": ("nostr", "Nostr")}
 TODOS = {**TIPOS, **TIPOS_NOSTR}
 CAMPOS = {"c": "comunidad", "t": "tags", "b": "beneficiarios", "r": "relays"}
@@ -177,7 +178,8 @@ def pantalla_cuenta(cuenta: dict, usos: list[dict], clave_maestra: bool = True, 
         [B("✏️ Tags", callback_data=cb(NS, "ce", cid, "t")), B("✏️ Beneficiarios", callback_data=cb(NS, "ce", cid, "b"))],
         [B("⏸ Pausar" if cuenta["activa"] else "▶️ Activar", callback_data=cb(NS, "ca", cid)),
          B("🗑 Borrar", callback_data=cb(NS, "cd", cid))],
-        [B(f"➕ {nombre}", callback_data=cb(NS, "cl", cid, k)) for k, (_, nombre) in TIPOS.items()],
+        *([B(f"➕ {nombre}", callback_data=cb(NS, "cl", cid, k)) for k, (_, nombre) in list(TIPOS.items())[i:i + 2]]
+          for i in range(0, len(TIPOS), 2)),
         fila_nav(atras=cb(NS, "cs"), inicio=None),
     ]
     return "\n".join(lineas), InlineKeyboardMarkup(filas)
@@ -215,7 +217,7 @@ _PEDIR = {
     "tags": "🏷 Escribe las tags por defecto, separadas por espacios o comas (máximo 8). «-» para ninguna.\nSe suman a las que ponga cada publicación.",
     "beneficiarios": ("💸 Escribe los beneficiarios del blog como <code>cuenta:porcentaje</code>, por ejemplo "
                       "<code>tasalo:5 otra:2.5</code> (máximo 8, hasta 100 %). «-» para ninguno.\n"
-                      "Solo afectan al blog; wave y snap no admiten beneficiarios."),
+                      "Solo afectan al blog; wave, snap y thread no admiten beneficiarios."),
 }
 
 

@@ -296,7 +296,8 @@ def cadena(monkeypatch):
 
 
 @pytest.mark.parametrize("fn,contenedor,tag", [(destinos_hive.destino_wave, "ecency.waves", "waves"),
-                                               (destinos_hive.destino_snap, "peak.snaps", "snaps")])
+                                               (destinos_hive.destino_snap, "peak.snaps", "snaps"),
+                                               (destinos_hive.destino_thread, "leothreads", "leofinance")])
 async def test_microblog_responde_al_contenedor(cadena, fn, contenedor, tag):
     r = await fn(CONT, {"params": {}}, CUENTA, "WIF", False)
     assert r.ok and r.url.startswith("https://peakd.com/@ersus93/re-")
@@ -319,7 +320,7 @@ async def test_microblog_recorta_y_respeta_el_tope(cadena):
 
 
 async def test_simulacion_no_toca_la_cadena(cadena):
-    for fn in (destinos_hive.destino_wave, destinos_hive.destino_snap, destinos_hive.destino_blog):
+    for fn in (destinos_hive.destino_wave, destinos_hive.destino_snap, destinos_hive.destino_thread, destinos_hive.destino_blog):
         r = await fn(CONT, {"params": {}}, CUENTA, None, True)
         assert r.ok and r.simulado
     assert cadena == []

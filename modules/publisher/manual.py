@@ -24,7 +24,7 @@ TITULO_MAX = 255                                    # largo máximo del título 
 MAX_FOTOS = 4                                       # imágenes por post
 MAX_BYTES_FOTO = 5 * 1024 * 1024                    # tope por imagen al subirla a Hive
 RESERVA_URL = 100                                   # largo estimado de una imagen en markdown (para el tope de un microblog)
-_NOMBRE = {"hive_wave": "Wave", "hive_snap": "Snap", "hive_blog": "Blog", "nostr": "Nostr"}
+_NOMBRE = {"hive_wave": "Wave", "hive_snap": "Snap", "hive_thread": "Thread", "hive_blog": "Blog", "nostr": "Nostr"}
 
 
 def titulo_y_cuerpo(texto: str) -> tuple[str | None, str]:
@@ -42,7 +42,7 @@ async def opciones() -> list[dict]:
     for c in await store.listar_cuentas():
         if not c["activa"] or not c["tiene_secreto"]:
             continue
-        tipos = ("hive_wave", "hive_snap", "hive_blog") if c["red"] == "hive" else ("nostr",)
+        tipos = ("hive_wave", "hive_snap", "hive_thread", "hive_blog") if c["red"] == "hive" else ("nostr",)
         tope = c["params"].get("max_chars")
         for tipo in tipos:
             op = {"tipo": tipo, "cuenta_id": c["id"], "params": {}, "label": f"{_NOMBRE[tipo]} {_quien(c)}",

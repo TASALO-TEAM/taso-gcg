@@ -47,9 +47,9 @@ async def test_opciones_solo_cuentas_activas_con_clave(bd):
     await store.editar_cuenta(off, activa=False)
     await _cuenta(bd, "nostr", "npub1abcdefghijkl")
     ops = await manual.opciones()
-    assert [o["label"] for o in ops] == ["Telegram @tasalospl", "Wave @tasalo", "Snap @tasalo", "Blog @tasalo",
-                                         "Nostr npub1abcde…ghijkl"]
-    assert ops[0]["tope"] == 4096 and ops[1]["tope"] == 280 and ops[3]["tope"] is None and ops[4]["tope"] is None
+    assert [o["label"] for o in ops] == ["Telegram @tasalospl", "Wave @tasalo", "Snap @tasalo", "Thread @tasalo",
+                                         "Blog @tasalo", "Nostr npub1abcde…ghijkl"]
+    assert ops[0]["tope"] == 4096 and ops[1]["tope"] == 280 and ops[4]["tope"] is None and ops[5]["tope"] is None
     assert ops[1]["cuenta_id"] == hv and ops[0]["params"] == {"chat": "@tasalospl"}
 
 

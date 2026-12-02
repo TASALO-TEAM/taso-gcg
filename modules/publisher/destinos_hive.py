@@ -1,11 +1,12 @@
-"""Destinos Hive: `hive_wave` (Waves de Ecency), `hive_snap` (Snaps de PeakD) y `hive_blog`.
+"""Destinos Hive: `hive_wave` (Waves de Ecency), `hive_snap` (Snaps de PeakD), `hive_thread` (Threads de InLeo) y `hive_blog`.
 
 La cuenta (`pub_cuentas`, red hive) trae la clave de posting cifrada y, en `params`, los valores
 por defecto: `comunidad` (hive-XXXXX), `tags` y `beneficiarios` ([{"account": "x", "weight": 500}],
 10000 = 100 %). Los `params` del destino los sobrescriben campo a campo; `max_chars` (opcional)
 recorta el microblog si una plataforma limita el largo.
 
-Wave y snap son un comentario que responde al post contenedor vigente (sin comment_options).
+Wave, snap y thread son un comentario que responde al post contenedor vigente (sin comment_options).
+El contenedor de Threads es el último post de @leothreads y rota: se resuelve en cada publicación, nunca se fija.
 El blog es un post raíz con tags, comunidad y beneficiarios.
 """
 
@@ -14,7 +15,8 @@ from datetime import datetime, timezone
 from modules.publisher import hive
 from modules.publisher.base import Contenido, Resultado, destino
 
-CONTENEDORES = {"hive_wave": ("ecency.waves", "waves"), "hive_snap": ("peak.snaps", "snaps")}
+CONTENEDORES = {"hive_wave": ("ecency.waves", "waves"), "hive_snap": ("peak.snaps", "snaps"),
+                "hive_thread": ("leothreads", "leofinance")}
 APP = "TASALO"  
 MAX_TAGS = 10
 
@@ -69,6 +71,11 @@ async def destino_wave(contenido, d, cuenta, secreto, simular):
 @destino("hive_snap")
 async def destino_snap(contenido, d, cuenta, secreto, simular):
     return await _microblog("hive_snap", contenido, d, cuenta, secreto, simular)
+
+
+@destino("hive_thread")
+async def destino_thread(contenido, d, cuenta, secreto, simular):
+    return await _microblog("hive_thread", contenido, d, cuenta, secreto, simular)
 
 
 @destino("hive_blog")

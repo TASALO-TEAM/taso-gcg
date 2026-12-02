@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
-TIPOS_DESTINO = ("telegram", "hive_blog", "hive_wave", "hive_snap", "nostr")
+TIPOS_DESTINO = ("telegram", "hive_blog", "hive_wave", "hive_snap", "hive_thread", "nostr")
 FUENTES_VALIDAS = ("year", "tspl")
 
 

@@ -265,7 +265,7 @@ CREATE TABLE IF NOT EXISTS pub_jobs (
 CREATE TABLE IF NOT EXISTS pub_destinos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id INTEGER NOT NULL REFERENCES pub_jobs(id) ON DELETE CASCADE,
-    tipo TEXT NOT NULL,                      -- 'telegram' | 'hive_blog' | 'hive_wave' | 'hive_snap' | 'nostr'
+    tipo TEXT NOT NULL,                      -- 'telegram' | 'hive_blog' | 'hive_wave' | 'hive_snap' | 'hive_thread' | 'nostr'
     cuenta_id INTEGER REFERENCES pub_cuentas(id) ON DELETE SET NULL,
     activo INTEGER NOT NULL DEFAULT 1,
     params_json TEXT NOT NULL DEFAULT '{}'   -- chat id, comunidad, tags (sin secretos)
