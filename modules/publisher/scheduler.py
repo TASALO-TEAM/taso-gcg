@@ -26,8 +26,8 @@ from utils.logger import log
 TZ = ZoneInfo("America/Havana")
 # shortcut: la ventana no cruza medianoche (un job a las 23:30 no recupera a las 00:10); subir si hace falta.
 VENTANA_MIN = 180        # si el bot estuvo caído, publica hasta 3 h tarde; pasado eso se salta el día
-MAX_INTENTOS = 3
-ESPERA_REINTENTO = 600   # segundos entre intentos de un mismo destino
+MAX_INTENTOS = 5          # 5 x 15 min = ~1 h de margen dentro de VENTANA_MIN (antes 3 x 10 min: se agotaba en 30 min)
+ESPERA_REINTENTO = 900   # segundos entre intentos de un mismo destino
 
 # shortcut: la espera entre reintentos vive en memoria; tras un reinicio se reintenta enseguida.
 _ultimo_intento: dict[tuple, float] = {}

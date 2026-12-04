@@ -10,12 +10,16 @@ reciben los usuarios de taso-bot, así que no se duplica el trabajo (ni Groq ni 
 """
 
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import re
 import httpx
 
 from core.config import TASALO_ADMIN_KEY, TASO_API_URL
 from modules.publisher.base import Contenido, fuente
+from utils.logger import log
+
+TZ_CUBA = ZoneInfo("America/Havana")
 
 HTTP_TIMEOUT = 10
 FRASE_RESPALDO = "⏳ El tiempo vuela, pero tú eres el piloto."
@@ -70,8 +74,29 @@ def armar_year(data: dict) -> Contenido:
     )
 
 
+def year_local(ahora: datetime | None = None) -> dict:
+    """Estado del año calculado en local (misma aritmética que taso-api): respaldo si la API no responde."""
+    now = (ahora or datetime.now(TZ_CUBA)).replace(tzinfo=None)
+    inicio = datetime(now.year, 1, 1)
+    fin = datetime(now.year + 1, 1, 1)
+    pct = (now - inicio).total_seconds() / (fin - inicio).total_seconds() * 100
+    return {
+        "progress": {"year": now.year, "percent": pct, "days_left": (fin - now).days, "date_str": now.strftime("%d/%m/%Y")},
+        "quote": None,                     # sin la frase del día (vive en la base de taso-api): sale la de respaldo
+    }
+
+
 @fuente("year")
 async def fuente_year() -> Contenido:
+    """El estado del año no depende de la API para salir: si taso-api no responde, se arma en local."""
+    try:
+        return await _year_api()
+    except Exception as e:
+        log(f"Publicador: taso-api no entregó year/state ({type(e).__name__}); uso el cálculo local", "warning")
+        return armar_year(year_local())
+
+
+async def _year_api() -> Contenido:
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
         r = await client.get(f"{TASO_API_URL.rstrip('/')}/api/v1/year/state")
         r.raise_for_status()
