@@ -9,6 +9,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.database import Database  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _sin_taso_ai(monkeypatch):
+    """Los tests no deben tocar el estado real de taso-ai: camino viejo por defecto."""
+    monkeypatch.setenv("TASO_AI", "0")
+
+
 @pytest.fixture
 async def test_db():
     """Base de datos SQLite temporal y aislada, con el esquema completo aplicado,
