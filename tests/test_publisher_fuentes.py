@@ -69,7 +69,28 @@ async def test_fuente_year_consulta_la_api(monkeypatch):
 async def test_fuente_year_error_http(monkeypatch):
     _cliente_falso(monkeypatch, lambda req: httpx.Response(503))
     with pytest.raises(httpx.HTTPStatusError):
-        await fuentes.fuente_year()
+        await fuentes._year_api()                       # la consulta a la API sigue fallando...
+    c = await fuentes.fuente_year()                     # ...pero la fuente ya no: cae al cálculo local
+    assert "ESTADO DEL A" in c.texto_corto and fuentes.FRASE_RESPALDO in c.texto_corto
+
+
+async def test_fuente_year_respaldo_si_la_api_esta_caida_o_responde_basura(monkeypatch):
+    def caida(req):
+        raise httpx.ConnectError("sin conexion")
+
+    for h in (caida, lambda req: httpx.Response(200, text="<html>"), lambda req: httpx.Response(200, json={})):
+        _cliente_falso(monkeypatch, h)
+        c = await fuentes.fuente_year()
+        assert isinstance(c, Contenido) and c.tags == fuentes.TAGS_YEAR
+
+
+def test_year_local_misma_aritmetica_que_taso_api():
+    from datetime import datetime
+    d = fuentes.year_local(datetime(2026, 12, 4, 12, 0, 0))["progress"]
+    assert (d["year"], d["days_left"], d["date_str"]) == (2026, 27, "04/12/2026")
+    assert 92.0 < d["percent"] < 92.5
+    assert fuentes.year_local(datetime(2026, 1, 1))["progress"]["percent"] == 0
+    assert fuentes.year_local()["progress"]["year"] >= 2026
 
 
 # ---------- destino telegram ----------
