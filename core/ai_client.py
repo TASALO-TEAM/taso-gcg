@@ -22,6 +22,11 @@ from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_excep
 from core.config import GROQ_API_KEYS, GROQ_MODEL
 from utils.logger import log
 
+try:  # motor central de keys (taso-ai): sin el paquete o sin keys.toml se usa el camino de siempre
+    import taso_ai as _ai
+except ImportError:
+    _ai = None
+
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_TIMEOUT = 15
 MAX_RETRIES = 3
@@ -63,6 +68,8 @@ async def ask_groq(
     temperature: float = 0.4,
     max_tokens: int = 512,
     json_mode: bool = False,
+    feature: str = "rss",
+    priority: str = "background",
 ) -> str | None:
     """Llamada genérica a Groq (modelo GROQ_MODEL, por defecto openai/gpt-oss-120b).
 
@@ -71,7 +78,8 @@ async def ask_groq(
     llama SIEMPRE debe manejar el caso None con un fallback razonable —
     nunca asumir que hay respuesta.
     """
-    if not GROQ_API_KEYS:
+    central = _ai is not None and _ai.usable("groq")
+    if not GROQ_API_KEYS and not central:
         return None
 
     payload = {
@@ -85,6 +93,9 @@ async def ask_groq(
     }
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
+
+    if central:
+        return _extract(await _call_central(payload, feature, priority))
 
     # Rotación: si una key da 429 (rate limit), se prueba la siguiente antes
     # de rendirse. Cualquier otro error (red, timeout, HTTP no-429, JSON
@@ -126,6 +137,10 @@ async def ask_groq(
             log(f"Groq: error inesperado: {e}", "error")
             return None
 
+    return _extract(data)
+
+
+def _extract(data: dict | None) -> str | None:
     if data is None:
         return None
 
@@ -136,3 +151,37 @@ async def ask_groq(
 
     content = choices[0].get("message", {}).get("content", "").strip()
     return content or None
+
+
+async def _call_central(payload: dict, feature: str, priority: str) -> dict | None:
+    """Key, cupo y cooldown los decide taso-ai (compartidos con hb y el bot).
+    Un 429 prueba otra key; cualquier otro fallo devuelve None (nunca lanza)."""
+    probadas: list[str] = []
+    for _ in range(4):
+        lease = _ai.acquire("groq", GROQ_MODEL, "gcg", feature, priority, probadas)
+        if lease is None:
+            log("Groq: sin cupo o sin keys ahora (taso-ai)", "warning")
+            return None
+        try:
+            data = await _call_groq_async(payload, lease.key)
+        except httpx.HTTPStatusError as e:
+            resp = e.response
+            status = resp.status_code if resp is not None else 0
+            _ai.report(lease, status, _ai.retry_after(resp.headers) if resp is not None else None)
+            if status == 429:
+                probadas.append(lease.alias)
+                log(f"Groq 429 con key {lease.alias}, probando otra (taso-ai)", "warning")
+                continue
+            log(f"Groq HTTP error {status} (key {lease.alias})", "warning")
+            return None
+        except httpx.HTTPError as e:
+            _ai.report(lease, 0)
+            log(f"Groq: {type(e).__name__}", "warning")
+            return None
+        except Exception as e:
+            _ai.report(lease, 0)
+            log(f"Groq: error inesperado: {e}", "error")
+            return None
+        _ai.report(lease, 200)
+        return data
+    return None

@@ -54,7 +54,7 @@ def explicar_en_log(context, tg_chat_id: int, categoria: str, evento: dict):
 async def _generar_y_enviar(context, tg_chat_id: int, categoria: str, evento: dict):
     try:
         datos = json.dumps(evento, ensure_ascii=False)
-        resumen = await ask_groq(SYSTEM_PROMPT, datos, temperature=0.3, max_tokens=100)
+        resumen = await ask_groq(SYSTEM_PROMPT, datos, temperature=0.3, max_tokens=100, feature="moderacion")
         if not resumen:
             return  # Groq apagado/caído: el log plano ya se mandó aparte, no hay nada más que hacer
         await enviar_log(context, tg_chat_id, categoria, f"🤖 <i>{resumen.strip()}</i>")
